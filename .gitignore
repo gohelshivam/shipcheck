@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.log
+.npmrc
+.aws/
+.DS_Store
+coverage/
+evidence/
+.build/
