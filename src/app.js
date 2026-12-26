@@ -10,6 +10,13 @@ export function createApp(env = process.env) {
   const environment = env.APP_ENV || 'development';
   const revision = env.APP_REVISION || 'local';
 
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+
   app.get('/health', (req, res) => {
     res.json({
       status: 'ok',

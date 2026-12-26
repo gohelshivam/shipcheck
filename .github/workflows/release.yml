@@ -1,0 +1,89 @@
+name: Shipcheck CI and CD
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Build, verify and optionally deploy
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: shipcheck-main
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      DEPLOY_DOCUMENT: ${{ vars.DEPLOY_DOCUMENT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check AWS settings before publishing
+        if: vars.DEPLOY_ENABLED == 'true'
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+          EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
+        run: bash ops/check-settings.sh
+      - name: Build and smoke-test the exact release image
+        run: bash ops/check-image.sh
+      - name: Show the main branch identity for first-time AWS setup
+        if: vars.DEPLOY_ENABLED != 'true'
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=sts.amazonaws.com'
+          req = urllib.request.Request(url, headers={
+              'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']
+          })
+          with urllib.request.urlopen(req, timeout=15) as response:
+              payload = json.load(response)['value'].split('.')[1]
+          subject = json.loads(base64.urlsafe_b64decode(payload + '==='))['sub']
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              print('### Checks passed. AWS deployment is OFF.\n\nUse this GitHubSubject in CloudFormation. Set DEPLOY_ENABLED to true only after AWS setup.', file=summary)
+              print('\n`' + subject + '`', file=summary)
+          PY
+      - name: Prevent stale runs from replacing a newer release
+        if: vars.DEPLOY_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          test "$head_sha" = "$GITHUB_SHA" || { echo 'Run the current main commit.'; exit 1; }
+      - name: Exchange GitHub identity for temporary AWS credentials
+        if: vars.DEPLOY_ENABLED == 'true'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: shipcheck-${{ github.run_id }}
+          mask-aws-account-id: true
+          unset-current-credentials: true
+      - name: Push image to private ECR
+        if: vars.DEPLOY_ENABLED == 'true'
+        id: publish
+        run: bash ops/publish.sh
+      - name: Deploy with Compose and verify on EC2
+        if: vars.DEPLOY_ENABLED == 'true'
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+          EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
+        run: |
+          bash ops/send-command.sh
+          echo "Verified commit $GITHUB_SHA on EC2 using image $DIGEST." >> "$GITHUB_STEP_SUMMARY"

@@ -43,3 +43,29 @@ test('unknown route returns 404 JSON', async () => {
   assert.equal(res.status, 404);
   assert.deepEqual(await res.json(), { error: 'Not found' });
 });
+
+test('dashboard and deployment endpoints cannot serve a cached revision', async () => {
+  for (const path of ['/', '/health', '/api/hello']) {
+    const res = await fetch(url + path);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-powered-by'), null);
+    await res.text();
+  }
+});
+
+test('repository and deployment files stay outside the web root', async () => {
+  for (const path of ['/.env', '/.github/workflows/release.yml', '/ops/deploy.sh', '/package-lock.json']) {
+    const res = await fetch(url + path);
+    assert.equal(res.status, 404);
+    await res.text();
+  }
+});
+
+test('an invalid server port fails before listening', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const result = spawnSync(process.execPath, ['src/server.js'], {
+    env: { ...process.env, PORT: '70000' }, encoding: 'utf8', timeout: 4000
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /PORT must be an integer/);
+});
